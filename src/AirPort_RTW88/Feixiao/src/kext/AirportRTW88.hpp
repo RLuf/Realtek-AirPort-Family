@@ -279,6 +279,7 @@ private:
 
     IOEthernetAddress       _macAddr;
     bool                    _scanInProgress = false;
+    bool                    scanInProgress();
     UInt32                  _powerSaveLevel = APPLE80211_POWERSAVE_MODE_DISABLED;
     volatile UInt32         _nativeAssocDispatchCount = 0;
     uint32_t                _awdlPeerPresencePosts = 0;

@@ -1541,7 +1541,7 @@ __attribute__((__noinline__)) SInt32 AirportRTW88::handleNativeRequest(
         /* CoreWiFi can submit another scan while the hardware scan is still
          * running.  Do not surface EBUSY: keep the active scan and let its
          * SCAN_DONE satisfy the coalesced request. */
-        if (_scanInProgress) {
+        if (scanInProgress()) {
             IOLog("AirPort_RTW88: SCAN_REQ_MULTIPLE coalesced with active scan\n");
             return kIOReturnSuccess;
         }
@@ -2590,13 +2590,24 @@ IOReturn AirportRTW88::handleDISASSOCIATE()
     return _ieee80211->cmdDisconnect();
 }
 
+/* The backend owns the scan. If it has none open, a leftover mark here must not
+ * make this request, or any later one, answer busy. */
+bool AirportRTW88::scanInProgress()
+{
+    if (_scanInProgress && !_ieee80211->scanTransactionActive()) {
+        IOLog("AirPort_RTW88: dropping stale scan mark\n");
+        _scanInProgress = false;
+    }
+    return _scanInProgress;
+}
+
 IOReturn AirportRTW88::handleSCAN_REQ(void *data)
 {
     if (!data) return kIOReturnBadArgument;
     auto *d = static_cast<apple80211_scan_data *>(data);
     if (d->version != APPLE80211_VERSION || d->ssid_len > APPLE80211_MAX_SSID_LEN ||
         d->num_channels > APPLE80211_MAX_CHANNELS) return kIOReturnBadArgument;
-    if (_scanInProgress) {
+    if (scanInProgress()) {
         IOLog("AirPort_RTW88: SCAN_REQ coalesced with active scan\n");
         return kIOReturnSuccess;
     }
@@ -2692,7 +2703,7 @@ IOReturn AirportRTW88::handleSCAN_RESULT(struct apple80211_scan_result **out)
      *
      * Do not do this on Ventura: its existing explicit scan request path is
      * known-good and must remain untouched. */
-    if (_scanInProgress && version_major < 23)
+    if (scanInProgress() && version_major < 23)
         return kIOReturnBusy;
 
     RTW88BSS b = {};
@@ -2704,7 +2715,7 @@ IOReturn AirportRTW88::handleSCAN_RESULT(struct apple80211_scan_result **out)
          * scans. copyScanBSS returns a locked copy, safe to publish here.
          * An empty cache still reports busy; a partial list ends normally.
          */
-        if (_scanInProgress && _scanCursor == 0)
+        if (scanInProgress() && _scanCursor == 0)
             return kIOReturnBusy;
         if (_scanCursor == 0 && version_major >= 23 &&
             !_scanCacheBootstrapAttempted) {

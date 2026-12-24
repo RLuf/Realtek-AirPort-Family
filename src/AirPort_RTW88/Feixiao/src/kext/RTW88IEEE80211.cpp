@@ -708,10 +708,19 @@ void RTW88IEEE80211::clearKeys()
         IOFree(_ptkConf, sizeof(*_ptkConf));
         _ptkConf = nullptr;
     }
+    if (_retiredPtkConf) {
+        IOFree(_retiredPtkConf, sizeof(*_retiredPtkConf));
+        _retiredPtkConf = nullptr;
+    }
     if (_gtkConf) {
         IOFree(_gtkConf, sizeof(*_gtkConf));
         _gtkConf = nullptr;
     }
+    memset(_tptk, 0, sizeof(_tptk));
+    _tptkValid = false;
+    memset(_rxReplayCtr, 0, sizeof(_rxReplayCtr));
+    _rxReplayValid = false;
+    _pairwiseRekeying = false;
     memset(_pmk, 0, sizeof(_pmk));
     memset(_password, 0, sizeof(_password));
     _pmkProvided = false;
@@ -767,7 +776,15 @@ bool RTW88IEEE80211::installKey(struct ieee80211_key_conf **slot, bool pairwise,
 
     if (*slot) {
         _hw->ops->set_key(_hw, DISABLE_KEY, _vif, pairwise ? _sta : nullptr, *slot);
-        IOFree(*slot, sizeof(**slot));
+        if (pairwise) {
+            /* The output path may still hold this pointer for the frame it is
+             * building. Keep it until the next replacement or clearKeys(). */
+            if (_retiredPtkConf)
+                IOFree(_retiredPtkConf, sizeof(*_retiredPtkConf));
+            _retiredPtkConf = *slot;
+        } else {
+            IOFree(*slot, sizeof(**slot));
+        }
         *slot = nullptr;
     }
 
@@ -972,6 +989,7 @@ void RTW88IEEE80211::stop()
     if (_powered && _hw && _hw->ops && _hw->ops->stop)
         _hw->ops->stop(_hw, false);
     _powered = false;
+    __atomic_store_n(&_scanTransaction, false, __ATOMIC_RELEASE);
 
     if (_pcidev) rtw_pci_remove(_pcidev);
     _rtwdev = nullptr;
@@ -1409,12 +1427,26 @@ void RTW88IEEE80211::processRxMgmt(struct sk_buff *skb)
                 IOLog("rtw88: %s from AP, reason=%u — disconnecting\n",
                       (stype == 0x00C0) ? "deauth" : "disassoc", reason);
             }
+            const bool scanning = _state == RTW88_STATE_SCANNING;
+            _associatedVisible = false;
+            _scanReturnState = RTW88_STATE_IDLE;
             clearKeys();
             _txBaActive = false;
             rxBaTeardownAll();
-            _associatedVisible = false;
-            _state = RTW88_STATE_IDLE;
-            _scanReturnState = RTW88_STATE_IDLE;
+            /* The AP ended the association: the firmware must leave the
+             * linked state too. The station entry is released by the next
+             * join or power-off, outside the receive path. All of this comes
+             * before IDLE, which allows the next join to start. */
+            clearFirmwareAssociation();
+            if (scanning) {
+                /* The scan still owns the radio and an open Apple80211
+                 * transaction. Let scanDone() close it and enter IDLE. */
+                (void)abortActiveScan(false);
+            } else {
+                __atomic_store_n(&_connectCancelled, true, __ATOMIC_RELEASE);
+                if (_timer) _timer->cancelTimeout();
+                _state = RTW88_STATE_IDLE;
+            }
             if (_parent)
                 _parent->setLinkStatus(kIONetworkLinkValid);
             /* IO80211/CoreWiFi needs the asynchronous deauth notification,
@@ -1764,9 +1796,13 @@ void RTW88IEEE80211::deliverDataFrame(struct sk_buff *skb)
                   skb->len - payload_off - 8);
         }
 
-        /* Check for EAPOL during handshake (never aggregated). */
-        if (ethertype == ETH_P_PAE && _state == RTW88_STATE_HANDSHAKING && !_externalSupplicant) {
-            handleEAPOL(llc + 8, skb->len - payload_off - 8);
+        /* EAPOL-Key is ours during the handshake and for as long as the link
+         * is up: the AP repeats M3 when M4 is lost and rekeys periodically.
+         * It is never aggregated. */
+        if (ethertype == ETH_P_PAE && !_externalSupplicant &&
+            (_state == RTW88_STATE_HANDSHAKING || (_wpa2 && linkEstablished()))) {
+            handleEAPOL(llc + 8, skb->len - payload_off - 8,
+                        ieee80211_has_protected(hdr->frame_control));
             kfree_skb(skb);
             return;
         }
@@ -2250,15 +2286,32 @@ bool RTW88IEEE80211::abortActiveScan(bool waitForIdle)
         _scanReturnState = RTW88_STATE_IDLE;
         _manualScanChannelCount = 0;
         _manualScanOnHomeChannel = false;
+        completeScanTransaction(true);
     }
 
     return _state != RTW88_STATE_SCANNING;
 }
 
+/* Every accepted cmdScan() owes the Apple side exactly one SCAN_DONE, however
+ * the scan ends. Losing it leaves the family refusing all later scans. */
+void RTW88IEEE80211::completeScanTransaction(bool aborted)
+{
+    if (!__atomic_exchange_n(&_scanTransaction, false, __ATOMIC_ACQ_REL))
+        return;
+    if (_delegate) {
+        UInt32 result = aborted ? 1 : 0;
+        _delegate->rtw88Event(kRTW88EventScanDone, &result);
+    }
+}
+
 void RTW88IEEE80211::scanDone(bool aborted)
 {
     // A late firmware completion after timeout must not finish a new join.
-    if (_state != RTW88_STATE_SCANNING) return;
+    if (_state != RTW88_STATE_SCANNING) {
+        /* The radio state already moved on, but the request may still be open. */
+        completeScanTransaction(true);
+        return;
+    }
     if (_timer) _timer->cancelTimeout();
     if (!aborted) {
         IOLockLock(_bssLock);
@@ -2318,10 +2371,7 @@ void RTW88IEEE80211::scanDone(bool aborted)
 
     /* Complete the Apple scan transaction first.  If ASSOCIATE arrived while
      * scanning, start that already-accepted join immediately afterwards. */
-    if (_delegate) {
-        UInt32 result = aborted ? 1 : 0;
-        _delegate->rtw88Event(kRTW88EventScanDone, &result);
-    }
+    completeScanTransaction(aborted);
 
     if (_deferredConnectPending && _state == RTW88_STATE_IDLE && _powered) {
         char ssid[sizeof(_deferredSSID)] = {};
@@ -2438,6 +2488,7 @@ IOReturn RTW88IEEE80211::cmdScan()
                   n_chans);
             _manualScanFallbackLogged = true;
         }
+        __atomic_store_n(&_scanTransaction, true, __ATOMIC_RELEASE);
         thread_call_enter(_manualScanTC);
 
         _timeoutMs = (_scanReturnState == RTW88_STATE_CONNECTED) ?
@@ -2453,6 +2504,7 @@ IOReturn RTW88IEEE80211::cmdScan()
 
     _rxFrameCount = 0;  /* reset diagnostic counter at scan start */
 
+    __atomic_store_n(&_scanTransaction, true, __ATOMIC_RELEASE);
     int hw_scan_ret = _hw->ops->hw_scan(_hw, _vif, &req);
     if (hw_scan_ret != 0) {
         IOLog("rtw88: hw_scan returned %d -- falling back to passive scan\n",
@@ -2476,6 +2528,7 @@ IOReturn RTW88IEEE80211::cmdScan()
         }
         _state = returnState;
         _scanReturnState = RTW88_STATE_IDLE;
+        __atomic_store_n(&_scanTransaction, false, __ATOMIC_RELEASE);
         return kIOReturnError;
     }
     /* Timeout: if scan doesn't complete in 10s */
@@ -2492,8 +2545,8 @@ void RTW88IEEE80211::manualScanTCFn(thread_call_param_t self, thread_call_param_
 void RTW88IEEE80211::runManualScan()
 {
     if (!_hw || !_vif) {
-        scanDone(true);
         _manualScanChannelCount = 0;
+        scanDone(true);
         return;
     }
 
@@ -2547,9 +2600,12 @@ void RTW88IEEE80211::runManualScan()
     rtw88_sw_scan_complete(_hw, _vif);
     /* scanDone restores/calibrates the home channel and clears AP power-save
      * once, including an aborted scan, before notifying IO80211. */
-    scanDone(_manualScanAbort);
+    const bool aborted = _manualScanAbort;
+    /* scanDone() can start the next scan or join from its callbacks, so this
+     * run must drop its own markers first. */
     _manualScanAbort = false;
     _manualScanChannelCount = 0;
+    scanDone(aborted);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3270,6 +3326,8 @@ IOReturn RTW88IEEE80211::suspendForSystemSleep()
         _scanReturnState = RTW88_STATE_IDLE;
         _manualScanChannelCount = 0;
         _manualScanOnHomeChannel = false;
+        /* A worker cancelled before it ran never reaches scanDone(). */
+        completeScanTransaction(true);
     }
 
     if (_awdlOffChannel)
@@ -3310,9 +3368,26 @@ IOReturn RTW88IEEE80211::cmdPowerOff()
     _state = RTW88_STATE_IDLE;
     _associatedVisible = false;
     _scanReturnState = RTW88_STATE_IDLE;
+    completeScanTransaction(true);
     if (_parent)
         _parent->setLinkStatus(kIONetworkLinkValid);
     return kIOReturnSuccess;
+}
+
+void RTW88IEEE80211::clearFirmwareAssociation()
+{
+    if (!_hw || !_vif) return;
+    struct ieee80211_bss_conf *bss = &_vif->bss_conf;
+    bss->assoc = false;
+    bss->aid = 0;
+    /* rtw_ops_bss_info_changed uses cfg.assoc, not the legacy bss field.
+     * Clear both BEFORE the callback, otherwise disconnect re-enters the
+     * firmware association path with the previous AP's AID. */
+    _vif->cfg.assoc = false;
+    _vif->cfg.aid = 0;
+    _assocAID = 0;
+    if (_powered && _hw->ops && _hw->ops->bss_info_changed)
+        _hw->ops->bss_info_changed(_hw, _vif, bss, BSS_CHANGED_ASSOC);
 }
 
 void RTW88IEEE80211::doDisconnect()
@@ -3344,17 +3419,7 @@ void RTW88IEEE80211::doDisconnect()
     txMgmtFrame(deauth, sizeof(*hdr) + 2);
 
     /* Notify driver */
-    struct ieee80211_bss_conf *bss = &_vif->bss_conf;
-    bss->assoc = false;
-    bss->aid = 0;
-    /* rtw_ops_bss_info_changed uses cfg.assoc, not the legacy bss field.
-     * Clear both BEFORE the callback, otherwise disconnect re-enters the
-     * firmware association path with the previous AP's AID. */
-    _vif->cfg.assoc = false;
-    _vif->cfg.aid = 0;
-    _assocAID = 0;
-    if (_hw->ops && _hw->ops->bss_info_changed)
-        _hw->ops->bss_info_changed(_hw, _vif, bss, BSS_CHANGED_ASSOC);
+    clearFirmwareAssociation();
     releaseSta();
 
     _state = RTW88_STATE_IDLE;
@@ -3371,7 +3436,67 @@ void RTW88IEEE80211::doDisconnect()
 /*  WPA2 4-way handshake                                                */
 /* ------------------------------------------------------------------ */
 
-void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len)
+/* EAPOL-Key replay counters are big-endian, so byte order is numeric order. */
+static bool eapol_replay_fresh(bool valid, const uint8_t last[8], const uint8_t rx[8])
+{
+    return !valid || memcmp(rx, last, 8) > 0;
+}
+
+/* Install a group key only when it is new. Reinstalling the current one would
+ * reset its receive counter and open the door to replayed broadcasts. */
+bool RTW88IEEE80211::installGroupKey(const uint8_t *gtk, uint8_t gtk_len, uint8_t gtk_idx)
+{
+    const uint32_t cipher = (_targetBSS.group_cipher == WLAN_CIPHER_SUITE_TKIP) ?
+        WLAN_CIPHER_SUITE_TKIP : WLAN_CIPHER_SUITE_CCMP;
+    if (_gtkConf && _gtkConf->cipher == cipher &&
+        (uint8_t)_gtkConf->keyidx == gtk_idx && _gtkConf->keylen == gtk_len &&
+        memcmp(_gtkConf->key, gtk, gtk_len) == 0)
+        return true;
+    return installKey(&_gtkConf, false, gtk_idx, cipher, gtk, gtk_len);
+}
+
+/* Group key handshake, message 1 of 2 (IEEE 802.11 12.7.7). An AP that gets no
+ * message 2 deauthenticates the station with reason 16. */
+void RTW88IEEE80211::handleGroupKeyMessage(const uint8_t *data, uint32_t eapolLen)
+{
+    const uint16_t key_info = (uint16_t)((data[5] << 8) | data[6]);
+    const uint16_t key_data_len = (uint16_t)((data[97] << 8) | data[98]);
+
+    if (!_ptkConf || !(key_info & 0x1000) || 99u + key_data_len > eapolLen) {
+        IOLog("rtw88: group key message ignored key_info=0x%04x\n", key_info);
+        return;
+    }
+    if (!eapol_replay_fresh(_rxReplayValid, _rxReplayCtr, data + 9)) {
+        IOLog("rtw88: group key message replayed, ignored\n");
+        return;
+    }
+    if (!eapol_mic_ok(_ptk, data, eapolLen)) {
+        IOLog("rtw88: group key message MIC check failed\n");
+        return;
+    }
+    memcpy(_rxReplayCtr, data + 9, 8);
+    _rxReplayValid = true;
+
+    uint8_t gtk[32] = {}, gtk_len = 0, gtk_idx = 0;
+    uint8_t unwrapped[256] = {};
+    uint16_t unwrapped_len = 0;
+    const bool ok = aes_unwrap_128(_ptk + 16, data + 99, key_data_len,
+                                   unwrapped, &unwrapped_len) &&
+                    extract_gtk_from_kde(unwrapped, unwrapped_len,
+                                         gtk, &gtk_len, &gtk_idx) &&
+                    installGroupKey(gtk, gtk_len, gtk_idx);
+    bzero(unwrapped, sizeof(unwrapped));
+    bzero(gtk, sizeof(gtk));
+    if (!ok) {
+        /* No reply: the AP repeats the message and we try again. */
+        IOLog("rtw88: group key update failed\n");
+        return;
+    }
+    sendEAPOLKey(6, data + 9, _ptk, true);
+    IOLog("rtw88: WPA2 group key updated idx=%u\n", gtk_idx);
+}
+
+void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len, bool rxProtected)
 {
     if (len < 99 || data[1] != 3)
         return;
@@ -3384,22 +3509,71 @@ void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len)
     uint16_t key_info = (uint16_t)((data[5] << 8) | data[6]);
     bool is_m1 = (key_info & 0x0088) == 0x0088 && !(key_info & 0x0100);
     bool is_m3 = (key_info & 0x01c8) == 0x01c8;
+    /* ACK + MIC + Secure without the pairwise bit. */
+    bool is_group = (key_info & 0x0388) == 0x0380;
     uint16_t key_data_len = (uint16_t)((data[97] << 8) | data[98]);
+    const bool linkUp = linkEstablished();
 
-    IOLog("rtw88: EAPOL key_info=0x%04x key_data_len=%u M1=%d M3=%d\n",
-          key_info, key_data_len, is_m1, is_m3);
+    IOLog("rtw88: EAPOL key_info=0x%04x key_data_len=%u M1=%d M3=%d G1=%d\n",
+          key_info, key_data_len, is_m1, is_m3, is_group);
 
-    if (is_m1) {
-        memcpy(_anonce, data + 17, 32);
-        read_random(_snonce, 32);
-        derivePTK(_pmk, _anonce, _snonce, _macAddr, _targetBSS.bssid, _ptk);
-        memcpy(_replayCtr, data + 9, 8);
-        sendEAPOLKey(2, _replayCtr, false, false, true);
-        uint64_t d;
-        clock_interval_to_deadline(5000, kMillisecondScale, &d);
-        _timer->wakeAtTime(d);
+    /* Replies must leave on the AP's channel, whoever holds the radio now. */
+    if (linkUp) {
+        if (_awdlOffChannel)
+            restoreSTAChannelAfterAWDL();
+        if (_state == RTW88_STATE_SCANNING)
+            (void)abortActiveScan(false);
+    }
+
+    if (is_group) {
+        if (linkUp)
+            handleGroupKeyMessage(data, eapol_len);
+    } else if (is_m1) {
+        /* M1 carries no MIC. With the link up, only the AP can have sent one
+         * that arrived encrypted. */
+        if (linkUp && !rxProtected) {
+            IOLog("rtw88: unprotected EAPOL M1 on an established link, ignored\n");
+            return;
+        }
+        if (!eapol_replay_fresh(_rxReplayValid, _rxReplayCtr, data + 9))
+            return;
+        /* A repeated M1 must keep our nonce: the AP may already be answering
+         * the first M2. */
+        if (!_tptkValid || memcmp(_anonce, data + 17, 32) != 0) {
+            memcpy(_anonce, data + 17, 32);
+            read_random(_snonce, 32);
+            derivePTK(_pmk, _anonce, _snonce, _macAddr, _targetBSS.bssid, _tptk);
+            _tptkValid = true;
+        }
+        sendEAPOLKey(2, data + 9, _tptk, linkUp);
+        if (!linkUp) {
+            uint64_t d;
+            clock_interval_to_deadline(5000, kMillisecondScale, &d);
+            _timer->wakeAtTime(d);
+        }
     } else if (is_m3) {
-        if (!eapol_mic_ok(_ptk, data, eapol_len)) {
+        if (!eapol_replay_fresh(_rxReplayValid, _rxReplayCtr, data + 9) ||
+            memcmp(_anonce, data + 17, 32) != 0) {
+            IOLog("rtw88: EAPOL M3 replayed or for another exchange, ignored\n");
+            return;
+        }
+
+        /* The AP missed our M4 and repeats M3. Answer it, but keep the keys and
+         * their packet numbers: reinstalling them would reuse nonces. */
+        if (linkUp && !_tptkValid) {
+            if (!eapol_mic_ok(_ptk, data, eapol_len)) {
+                IOLog("rtw88: repeated EAPOL M3 MIC check failed\n");
+                return;
+            }
+            memcpy(_rxReplayCtr, data + 9, 8);
+            _rxReplayValid = true;
+            /* In clear if the AP sent it in clear: it has no key installed. */
+            sendEAPOLKey(4, data + 9, _ptk, rxProtected);
+            IOLog("rtw88: EAPOL M4 repeated\n");
+            return;
+        }
+
+        if (!_tptkValid || !eapol_mic_ok(_tptk, data, eapol_len)) {
             IOLog("rtw88: EAPOL M3 MIC check failed\n");
             return;
         }
@@ -3418,7 +3592,7 @@ void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len)
 
         if (key_data_len) {
             if (key_info & 0x1000) {
-                if (!aes_unwrap_128(_ptk + 16, key_data, key_data_len,
+                if (!aes_unwrap_128(_tptk + 16, key_data, key_data_len,
                                     unwrapped, &unwrapped_len)) {
                     IOLog("rtw88: failed to unwrap GTK key data\n");
                     return;
@@ -3433,18 +3607,37 @@ void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len)
             }
         }
 
-        memcpy(_replayCtr, data + 9, 8);
+        memcpy(_rxReplayCtr, data + 9, 8);
+        _rxReplayValid = true;
 
-        if (!installKey(&_ptkConf, true, 0, WLAN_CIPHER_SUITE_CCMP,
-                        _ptk + 32, 16))
-            return;
-        uint32_t groupCipher = (_targetBSS.group_cipher == WLAN_CIPHER_SUITE_TKIP) ?
-            WLAN_CIPHER_SUITE_TKIP : WLAN_CIPHER_SUITE_CCMP;
-        if (gtk_len && !installKey(&_gtkConf, false, gtk_idx, groupCipher,
-                                   gtk, gtk_len))
+        if (linkUp) {
+            /* Pairwise rekey: M4 still travels under the old key, so it must
+             * be on the air before the hardware entry is replaced. */
+            _pairwiseRekeying = true;
+            sendEAPOLKey(4, data + 9, _tptk, true);
+            if (_hw && _hw->ops && _hw->ops->flush)
+                _hw->ops->flush(_hw, _vif, BIT(_hw->queues) - 1, false);
+        }
+
+        memcpy(_ptk, _tptk, sizeof(_ptk));
+        bzero(_tptk, sizeof(_tptk));
+        _tptkValid = false;
+
+        const bool installed =
+            installKey(&_ptkConf, true, 0, WLAN_CIPHER_SUITE_CCMP, _ptk + 32, 16) &&
+            (!gtk_len || installGroupKey(gtk, gtk_len, gtk_idx));
+        _pairwiseRekeying = false;
+        bzero(gtk, sizeof(gtk));
+        bzero(unwrapped, sizeof(unwrapped));
+        if (!installed)
             return;
 
-        sendEAPOLKey(4, _replayCtr, false, false, true);
+        if (linkUp) {
+            IOLog("rtw88: WPA2 pairwise key updated\n");
+            return;
+        }
+
+        sendEAPOLKey(4, data + 9, _ptk, false);
         _associatedVisible = true;
         _state = RTW88_STATE_CONNECTED;
         _timer->cancelTimeout();
@@ -3455,8 +3648,9 @@ void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len)
     }
 }
 
+/* step: 2 and 4 are the pairwise messages, 6 is group message 2 of 2. */
 void RTW88IEEE80211::sendEAPOLKey(int step, const uint8_t *replay_counter,
-                                    bool install, bool ack, bool mic)
+                                    const uint8_t kck[16], bool encrypt)
 {
     uint8_t frame[512] = {};
     uint8_t *eth = frame;
@@ -3470,16 +3664,17 @@ void RTW88IEEE80211::sendEAPOLKey(int step, const uint8_t *replay_counter,
 
     uint8_t *key = eapol + 4;
     key[0] = 2;  /* key descriptor = RSN */
-    uint16_t ki = 0x000A; /* version=2 (HMAC-SHA1/AES), pairwise */
-    if (mic)     ki |= 0x0100; /* MIC */
-    if (install) ki |= 0x0040; /* Install */
-    if (ack)     ki |= 0x0080; /* ACK */
-    if (step == 4) ki |= 0x0200; /* Secure (bit 9) */
+    const bool group = step == 6;
+    uint16_t ki = 0x0102; /* version=2 (HMAC-SHA1/AES), MIC */
+    if (!group) ki |= 0x0008; /* pairwise */
+    /* Secure once keys exist: M4, group replies and every rekey message. */
+    if (step != 2 || encrypt) ki |= 0x0200;
     key[1] = (uint8_t)(ki >> 8);
     key[2] = (uint8_t)(ki & 0xff);
-    key[3] = 0; key[4] = 16; /* key length = 16 (AES-128) */
+    key[3] = 0; key[4] = group ? 0 : 16; /* key length; 0 in a group reply */
     memcpy(key + 5, replay_counter, 8);  /* key[5..12]  = Replay Counter */
-    memcpy(key + 13, _snonce, 32);       /* key[13..44] = SNonce */
+    if (!group)
+        memcpy(key + 13, _snonce, 32);   /* key[13..44] = SNonce */
     /* key[45..60] = Key IV (zeros), key[61..68] = RSC (zeros) */
     /* key[69..76] = Reserved (zeros), key[77..92] = MIC (below) */
 
@@ -3498,18 +3693,15 @@ void RTW88IEEE80211::sendEAPOLKey(int step, const uint8_t *replay_counter,
     eapol[2] = (uint8_t)(eapol_key_len >> 8);
     eapol[3] = (uint8_t)(eapol_key_len & 0xff);
 
-    if (mic) {
-        /* MIC = first 16 bytes of HMAC-SHA1(KCK, EAPOL frame with MIC zeroed)
-         * KCK = _ptk[0..15]. */
-        uint8_t mic_buf[20];
-        kern_hmac_sha1(_ptk, 16, eapol, eapol_total, mic_buf);
-        memcpy(key + 77, mic_buf, 16);
-    }
+    /* MIC = first 16 bytes of HMAC-SHA1(KCK, EAPOL frame with MIC zeroed) */
+    uint8_t mic_buf[20];
+    kern_hmac_sha1(kck, 16, eapol, eapol_total, mic_buf);
+    memcpy(key + 77, mic_buf, 16);
 
     uint32_t ethlen = 14 + eapol_total;
     mbuf_t m = rtw88_make_packet_mbuf(frame, ethlen);
     if (!m) return;
-    txDataFrame(m);
+    txDataFrame(m, encrypt);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3995,7 +4187,7 @@ void RTW88IEEE80211::deliverAWDLEthernet(const uint8_t *da, const uint8_t *sa,
     _parent->injectRxAWDLFrame(m);
 }
 
-bool RTW88IEEE80211::txDataFrame(mbuf_t m)
+bool RTW88IEEE80211::txDataFrame(mbuf_t m, bool encryptEapol)
 {
     if (!m || !_powered || !_hw || !_hw->ops || !_hw->ops->tx || !_vif || !_sta) {
         if (m) mbuf_freem(m);
@@ -4019,7 +4211,21 @@ bool RTW88IEEE80211::txDataFrame(mbuf_t m)
               _externalSupplicant, _state, _ptkConf, paylen);
     }
 
-    bool protected_frame = _wpa2 && _ptkConf && ethertype != ETH_P_PAE;
+    /* One snapshot per frame: a pairwise rekey can swap the key meanwhile. */
+    struct ieee80211_key_conf *ptk = _ptkConf;
+
+    /* The first M4 leaves in clear because the AP has no key yet. After the
+     * link is up, EAPOL-Key replies are protected like any other data. */
+    if (ethertype == ETH_P_PAE && _externalSupplicant &&
+        _externalPTKInstalled && _externalGTKInstalled)
+        encryptEapol = true;
+    bool protected_frame = _wpa2 && ptk && (ethertype != ETH_P_PAE || encryptEapol);
+
+    /* Never let WPA2 payload leave without a key, nor use one being replaced. */
+    if (_wpa2 && ethertype != ETH_P_PAE && (!ptk || _pairwiseRekeying)) {
+        mbuf_freem(m);
+        return false;
+    }
 
     /* Use a QoS Data frame (24-byte header + 2-byte QoS Control) when HT is in
      * use — A-MPDU/BlockAck is strictly per-TID and a plain Data frame carries
@@ -4069,7 +4275,7 @@ bool RTW88IEEE80211::txDataFrame(mbuf_t m)
         ccmp[0] = _ccmpTxPn[0];
         ccmp[1] = _ccmpTxPn[1];
         ccmp[2] = 0x00;
-        ccmp[3] = (uint8_t)(0x20 | (((uint8_t)_ptkConf->keyidx & 0x3) << 6));
+        ccmp[3] = (uint8_t)(0x20 | (((uint8_t)ptk->keyidx & 0x3) << 6));
         ccmp[4] = _ccmpTxPn[2];
         ccmp[5] = _ccmpTxPn[3];
         ccmp[6] = _ccmpTxPn[4];
@@ -4115,7 +4321,7 @@ bool RTW88IEEE80211::txDataFrame(mbuf_t m)
     info->control.vif = _vif;
     info->control.sta = _sta;
     if (protected_frame)
-        info->control.hw_key = _ptkConf;
+        info->control.hw_key = ptk;
 
     struct ieee80211_tx_control ctrl = { .sta = _sta };
     _hw->ops->tx(_hw, &ctrl, skb);

@@ -8,5 +8,5 @@ assert 'cmdConnect(ssid, nullptr, pmk, bssid, false)' in c
 assert 'STA_INTERNAL_RSN_MODE' in c
 assert 'd->ad_key.key_len != 32' in c
 assert 'd->ad_rsn_ie[1] + 2' in c
-assert 'RTW88_STATE_HANDSHAKING && !_externalSupplicant' in rtw
+assert 'ethertype == ETH_P_PAE && !_externalSupplicant &&' in rtw
 print('PASS: v15 restores proven internal RSN/PMK association path')

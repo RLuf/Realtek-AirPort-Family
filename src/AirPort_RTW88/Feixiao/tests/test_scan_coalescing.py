@@ -8,6 +8,6 @@ req=s[s.index('IOReturn AirportRTW88::handleSCAN_REQ'):s.index('void AirportRTW8
 assert 'if (_scanInProgress) return kIOReturnBusy;' not in req
 dispatch=s[s.index('SInt32 AirportRTW88::apple80211Request'):]; multi=dispatch[dispatch.index('case APPLE80211_IOC_SCAN_REQ_MULTIPLE:'):dispatch.index('case APPLE80211_IOC_SCANCACHE_CLEAR:')]
 assert 'if (_scanInProgress) return kIOReturnBusy;' not in multi
-assert 'if (_scanInProgress)' in req and 'return kIOReturnSuccess;' in req
-assert 'if (_scanInProgress)' in multi and 'return kIOReturnSuccess;' in multi
+assert 'if (scanInProgress())' in req and 'return kIOReturnSuccess;' in req
+assert 'if (scanInProgress())' in multi and 'return kIOReturnSuccess;' in multi
 print('scan coalescing contract: PASS')

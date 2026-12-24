@@ -242,6 +242,8 @@ public:
     uint32_t scanChannelCount() const { return _lastScanChannelCount; }
     uint32_t scanVisited2GHz() const { return _scanVisited2GHz; }
     uint32_t scanVisited5GHz() const { return _scanVisited5GHz; }
+    /* True from an accepted cmdScan() until its SCAN_DONE has been emitted. */
+    bool scanTransactionActive() const { return __atomic_load_n(&_scanTransaction, __ATOMIC_ACQUIRE); }
     uint32_t scanCacheCount() const { return _lastScanCacheCount; }
     uint32_t scanGeneration() const { return _scanGeneration; }
 
@@ -277,10 +279,19 @@ private:
     bool      buildAuthReq(uint8_t *buf, uint32_t *len);
 
     /* WPA2 4-way handshake */
-    void      handleEAPOL(const uint8_t *data, uint32_t len);
+    void      handleEAPOL(const uint8_t *data, uint32_t len, bool rxProtected);
+    void      handleGroupKeyMessage(const uint8_t *data, uint32_t eapolLen);
     bool      deriveKeys(const uint8_t *anonce, const uint8_t *snonce);
     void      sendEAPOLKey(int step, const uint8_t *replay_counter,
-                            bool install, bool ack, bool mic);
+                            const uint8_t kck[16], bool encrypt);
+    bool      installGroupKey(const uint8_t *gtk, uint8_t gtk_len, uint8_t gtk_idx);
+    bool      linkEstablished() const {
+        return _state == RTW88_STATE_CONNECTED ||
+               (_state == RTW88_STATE_SCANNING &&
+                _scanReturnState == RTW88_STATE_CONNECTED);
+    }
+    void      clearFirmwareAssociation();
+    void      completeScanTransaction(bool aborted);
 
     /* A-MPDU BlockAck (aggregation) negotiation */
     bool      htAllowed() const;   /* HT/VHT/A-MPDU usable on this link? */
@@ -308,7 +319,7 @@ private:
     bool      txMgmtFrame(const uint8_t *frame, uint32_t len);
     bool      txNullFunc(bool powerSave);
     bool      txProbeRequest();
-    bool      txDataFrame(mbuf_t m);
+    bool      txDataFrame(mbuf_t m, bool encryptEapol = false);
     bool      tryDeliverAWDLDataFrame(struct sk_buff *skb);
     void      deliverAWDLEthernet(const uint8_t *da, const uint8_t *sa,
                                   uint16_t ethertype,
@@ -402,6 +413,7 @@ private:
     struct ieee80211_channel *_manualScanChannels[256] = {};
     uint32_t            _manualScanChannelCount = 0;
     volatile bool       _manualScanAbort = false;
+    bool                _scanTransaction = false;
     volatile bool       _manualScanOnHomeChannel = false;
     bool                _manualScanFallbackLogged = false;
 
@@ -432,7 +444,12 @@ private:
     struct ieee80211_key_conf *_gtkConf = nullptr;
     uint8_t  _anonce[32] = {};
     uint8_t  _snonce[32] = {};
-    uint8_t  _replayCtr[8] = {};
+    uint8_t  _tptk[64] = {};       /* negotiated by M1/M2, promoted by a valid M3 */
+    bool     _tptkValid = false;
+    uint8_t  _rxReplayCtr[8] = {}; /* last counter accepted with a valid MIC */
+    bool     _rxReplayValid = false;
+    volatile bool _pairwiseRekeying = false;
+    struct ieee80211_key_conf *_retiredPtkConf = nullptr;
     uint8_t  _ccmpTxPn[6] = {};
     bool     _rxCcmpIvSkipLogged = false;
     bool     _wpa2     = false;
