@@ -13,7 +13,7 @@ assert 'APPLE80211_IOC_AWDL_SYNC_ENABLED' in c
 assert 'APPLE80211_IOC_AWDL_SYNC_FRAME_TEMPLATE' in c
 assert 'txRawManagementFrame' in b
 assert 'injectRxActionFrame' in b
-assert 'AirPort_RTW88.kext' in mk and 'AirPort_RTW88' in mk
+assert 'FzWiFi.kext' in mk and 'MacOS/FzWiFi' in mk
 assert '<key>CFBundleIdentifier</key>' in plist and '<string>com.rtw88.airport</string>' in plist
 assert '<string>AirPort_RTW88</string>' in plist
 

@@ -102,7 +102,7 @@ IOWorkLoop *AirportRTW88::getWorkLoop() const
 
 bool AirportRTW88::start(IOService *provider)
 {
-    setProperty("DriverBuild", "2.0.1-wifi-pcie");
+    setProperty("DriverBuild", "FzWiFi 0.1.0, based on AirPort_RTW88 2.0.1");
     setProperty("STA_V19_DARWIN_ENOTSUP_FIX", kOSBooleanTrue);
     setProperty("STA_V20_POWERSAVE_PREFLIGHT_FIX", kOSBooleanTrue);
     IOLog("AirportRTW88: start\n");
