@@ -377,6 +377,10 @@ private:
     bool                _externalGTKInstalled = false;
     bool                _receiveMulticast = true;
     bool                _awdlReceiveMode = false;
+    /* Port 1 as a second receiver identity stays off: enabling its beacon
+     * function without a beacon page is not needed by the station, and AWDL
+     * reception works in promiscuous mode without it. */
+    static constexpr bool kAWDLHardwarePort = false;
     int                 _awdlRXPort = -1;
     int                 _awdlRXPortResult = 0;
     uint16_t            _awdlChannel = 0;

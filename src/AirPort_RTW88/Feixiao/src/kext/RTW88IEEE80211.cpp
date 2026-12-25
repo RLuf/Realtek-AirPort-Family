@@ -1029,7 +1029,7 @@ IOReturn RTW88IEEE80211::setAWDLReceiveMode(bool active)
         _awdlOffChannel = false;
     }
 
-    if (_powered) {
+    if (_powered && kAWDLHardwarePort) {
         const uint8_t *address = active && RTW88AWDL::unicast(_awdlAddress) ?
                                  _awdlAddress : nullptr;
         _awdlRXPortResult = rtw88_awdl_rx_port(_hw, address, &_awdlRXPort);
@@ -1054,13 +1054,13 @@ void RTW88IEEE80211::setAWDLAddress(const uint8_t *mac)
     if (!mac || !RTW88AWDL::unicast(mac)) return;
     const bool changed = memcmp(_awdlAddress, mac, sizeof(_awdlAddress)) != 0;
     memcpy(_awdlAddress, mac, sizeof(_awdlAddress));
-    if (_powered && _awdlReceiveMode && (changed || _awdlRXPort < 0))
+    if (kAWDLHardwarePort && _powered && _awdlReceiveMode && (changed || _awdlRXPort < 0))
         _awdlRXPortResult = rtw88_awdl_rx_port(_hw, _awdlAddress, &_awdlRXPort);
 }
 
 bool RTW88IEEE80211::canTransmitAWDL() const
 {
-    return _powered && _awdlReceiveMode && _awdlRXPort >= 0 &&
+    return _powered && _awdlReceiveMode && (!kAWDLHardwarePort || _awdlRXPort >= 0) &&
         _vif && _hw && _hw->conf.chandef.chan &&
         _awdlChannel && _hw->conf.chandef.chan->hw_value == _awdlChannel &&
         (_state == RTW88_STATE_IDLE || _state == RTW88_STATE_CONNECTED) &&

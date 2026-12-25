@@ -25,7 +25,7 @@ void mutex_lock(int*p){assert(!*p);*p=1;}void mutex_unlock(int*p){assert(*p);*p=
 void rtw_leave_lps_deep(rtw_dev*){}void rtw_dbg(rtw_dev*,int,const char*,...){}
 void rtw_write32(rtw_dev*,int,unsigned value){++calls;last=value;}
 void IOLog(const char*,...){}
-struct RTW88IEEE80211{ieee80211_hw*_hw;int _awdlRXPort=-1,_awdlRXPortResult=0;uint8_t _awdlAddress[6]={2,1,2,3,4,5};bool _powered=false,_awdlReceiveMode=false,_receiveMulticast=false,_awdlOffChannel=false;unsigned _awdlChannel=6,_awdlPreparedChannel=6;void restoreSTAChannelAfterAWDL(){_awdlOffChannel=false;}int setAWDLReceiveMode(bool);};
+struct RTW88IEEE80211{static constexpr bool kAWDLHardwarePort=false;ieee80211_hw*_hw;int _awdlRXPort=-1,_awdlRXPortResult=0;uint8_t _awdlAddress[6]={2,1,2,3,4,5};bool _powered=false,_awdlReceiveMode=false,_receiveMulticast=false,_awdlOffChannel=false;unsigned _awdlChannel=6,_awdlPreparedChannel=6;void restoreSTAChannelAfterAWDL(){_awdlOffChannel=false;}int setAWDLReceiveMode(bool);};
 '''+extract(linux,'static void rtw_ops_configure_filter(')+extract(backend,'IOReturn RTW88IEEE80211::setAWDLReceiveMode(')+r'''
 int main(){rtw_dev dev;Ops ops{rtw_ops_configure_filter};ieee80211_hw hw{&dev,&ops};RTW88IEEE80211 b;b._hw=&hw;
  assert(!b.setAWDLReceiveMode(true)&&calls==0&&portCalls==0&&b._awdlReceiveMode);
@@ -33,7 +33,7 @@ int main(){rtw_dev dev;Ops ops{rtw_ops_configure_filter};ieee80211_hw hw{&dev,&o
  assert((last&(BIT_AAP|BIT_AM))==(BIT_AAP|BIT_AM));assert(!(last&(BIT_CBSSID_BCN|BIT_CBSSID_DATA|BIT_ACRC32)));
  dev.hal.rcr|=BIT_CBSSID_BCN;assert(!b.setAWDLReceiveMode(true)&&!(last&BIT_CBSSID_BCN));
  assert(!b.setAWDLReceiveMode(false)&&!(last&(BIT_AAP|BIT_AM))&&(last&BIT_CBSSID_BCN));
- assert(!b._awdlChannel&&!b._awdlPreparedChannel&&b._awdlRXPort==-1&&portCalls==3);
+ assert(!b._awdlChannel&&!b._awdlPreparedChannel&&b._awdlRXPort==-1&&portCalls==0);
  b._hw=nullptr;assert(b.setAWDLReceiveMode(true)==kIOReturnNotReady);
 }
 '''
