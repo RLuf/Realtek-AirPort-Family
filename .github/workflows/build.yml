@@ -39,5 +39,4 @@ jobs:
           file $K/Contents/MacOS/FzWiFi
           dwarfdump --uuid $K/Contents/MacOS/FzWiFi
           shasum -a 256 $K/Contents/MacOS/FzWiFi
-          nm -u $K/Contents/MacOS/FzWiFi | sort > "$RUNNER_TEMP/undefined.txt"
-          wc -l "$RUNNER_TEMP/undefined.txt"
+          python3 scripts/check_symbols.py $K
