@@ -39,8 +39,8 @@ s=(r/'src/kext/RTW88IEEE80211.cpp').read_text()
 worker=s[s.index('void RTW88IEEE80211::runManualScan()'):s.index('bool RTW88IEEE80211::matchesPendingJoin')]
 tail=worker[worker.index('rtw88_sw_scan_complete'):]
 assert 'restoreConnectedChannel' not in tail and 'txNullFunc' not in tail
-assert 'scanDone(_manualScanAbort)' in tail
+assert 'scanDone(aborted)' in tail
 complete=s[s.index('void RTW88IEEE80211::scanDone('):s.index('IOReturn RTW88IEEE80211::cmdScan(')]
 assert 'restoreConnectedChannel();\n            txNullFunc(false);' in complete
-assert complete.index('txNullFunc(false)') < complete.index('kRTW88EventScanDone')
+assert complete.index('txNullFunc(false)') < complete.index('completeScanTransaction(aborted)')
 print('PASS: 100 scan home visits without IQK, deferred calibration runs after scan, one final restore path with AP wake before completion')
