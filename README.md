@@ -33,6 +33,19 @@ The result is `build/out/FzWiFi.kext`. It replaces `AirPort_RTW88.kext`: only on
 OpenCore. The other requirements (IOSkywalkFamily, IO80211FamilyLegacy, AMFIPass) are the same as in the
 original project.
 
+## Install
+
+With `AirPort_RTW88.kext` already working in OpenCore, mount the EFI and run:
+
+```sh
+python3 scripts/install_efi.py /Volumes/EFI/EFI/OC            # shows what would change
+python3 scripts/install_efi.py /Volumes/EFI/EFI/OC --apply    # backs up, copies the kext, switches
+python3 scripts/install_efi.py /Volumes/EFI/EFI/OC --undo     # returns to AirPort_RTW88.kext
+```
+
+`AirPort_RTW88.kext` stays in the EFI. If macOS does not start, mount the EFI from any other system and copy
+`config-before-fzwifi.plist` over `config.plist`.
+
 ## Tests
 
 ```sh

@@ -27,6 +27,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" -q install cryptography
           "$RUNNER_TEMP/venv/bin/python" tests/test_eapol_rekey.py
           python3 tests/test_scan_transaction.py
+          python3 tests/test_install_efi.py
       - name: Original test suite, compared with the imported source
         run: |
           "$RUNNER_TEMP/venv/bin/python" scripts/compare_tests.py
