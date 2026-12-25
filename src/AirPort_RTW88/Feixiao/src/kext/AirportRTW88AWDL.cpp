@@ -7,9 +7,7 @@
  */
 #include "AirportRTW88.hpp"
 #include "AirportRTW88Interface.hpp"
-extern "C" {                             /* the header has no C++ guard; the kernel exports C names */
 #include <net/bpf.h>
-}
 #include <sys/kpi_mbuf.h>
 #include <net/kpi_interface.h>
 #include <net/if_dl.h>

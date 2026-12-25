@@ -1251,6 +1251,8 @@ enum {
 typedef u_int32_t bpf_tap_mode;
 #endif /* !BPF_TAP_MODE_T */
 
+__BEGIN_DECLS
+
 /*!
  *       @typedef bpf_send_func
  *       @discussion bpf_send_func is called when a bpf file descriptor is
@@ -1350,5 +1352,7 @@ extern void bpf_tap_out(ifnet_t interface, u_int32_t dlt, mbuf_t packet,
  * Number of scratch memory words (for BPF_LD|BPF_MEM and BPF_ST).
  */
 #define BPF_MEMWORDS 16
+
+__END_DECLS
 
 #endif /* _NET_BPF_H_ */

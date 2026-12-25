@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-FAMILY = re.compile(r'__Z(N|NK|TV|TVN|NV)?K?\d*N?\d*(IO80211|IOSkywalk|IOPCI|IONetwork|IOEthernet|IOOutputQueue|IOBasicOutputQueue|IOGatedOutputQueue|IOPacketQueue|IOMbuf)')
+FAMILY = re.compile(r'_gIONetworkFilterGroup$|__Z(N|NK|TV|TVN|NV)?K?\d*N?\d*(IO80211|IOSkywalk|IOPCI|IONetwork|IOEthernet|IOOutputQueue|IOBasicOutputQueue|IOGatedOutputQueue|IOPacketQueue|IOMbuf)')
 
 
 def nm(path, *flags):

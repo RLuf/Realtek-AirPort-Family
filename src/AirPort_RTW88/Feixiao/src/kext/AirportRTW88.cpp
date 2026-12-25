@@ -27,9 +27,7 @@ extern "C" void rtw88_trigger_interrupt(void);  /* esta si es la unica con exter
 #include <libkern/copyio.h>               /* copyin/copyout for legacy ioctl bridge */
 #include <sys/errno.h>                    /* EINVAL/EFAULT/ENOMEM */
 #include <libkern/version.h>              /* scan-cache bootstrap compatibility only */
-extern "C" {                             /* the header has no C++ guard; the kernel exports C names */
 #include <net/bpf.h>
-}
 #include <net/kpi_interface.h>            /* ifnet_input / node-presence KPI for awdl0 */
 #include <net/if_dl.h>
 #include <net/if_types.h>
