@@ -1038,6 +1038,39 @@ static bool rtw88TryHostAssociation(AirportRTW88 *self, IO80211Interface *interf
 namespace {
 static bool rtw88TryAssocFromSplitWrapper(AirportRTW88 *, IO80211Interface *, void *, SInt32 *);
 }
+/* AP_IE_LIST as the host sends it: the elements follow the header in the same
+ * buffer. The Ventura structure carries a pointer there instead, so the family
+ * path answers EINVAL. airportd repeats the request after every join and, with
+ * no answer, records the network as hidden. */
+struct RTW88HostAPIEList {
+    uint32_t version;
+    uint32_t len;
+    uint8_t  ie[2048];
+};
+static_assert(sizeof(RTW88HostAPIEList) == 2056, "host AP_IE_LIST layout");
+
+/* Return every element the associated AP advertises, its name included. */
+SInt32 AirportRTW88::copyHostAPIEList(uint64_t userBuffer)
+{
+    auto *bss = static_cast<RTW88BSS *>(IOMallocZero(sizeof(RTW88BSS)));
+    auto *out = static_cast<RTW88HostAPIEList *>(IOMallocZero(sizeof(RTW88HostAPIEList)));
+    SInt32 error = ENOMEM;
+    if (bss && out) {
+        error = ENXIO;
+        if (_ieee80211 && _ieee80211->copyCurrentBSS(bss) == kIOReturnSuccess && bss->ies_len) {
+            const size_t n = bss->ies_len > sizeof(bss->ies) ? sizeof(bss->ies) : bss->ies_len;
+            out->version = APPLE80211_VERSION;
+            out->len = (uint32_t)n;
+            memcpy(out->ie, bss->ies, n);
+            error = copyout(out, (user_addr_t)userBuffer, sizeof(*out));
+        }
+    }
+    if (out) IOFree(out, sizeof(*out));
+    if (bss) IOFree(bss, sizeof(*bss));
+    setProperty("STA_AP_IE_LIST_RET", (uint64_t)(uint32_t)error, 32);
+    return error;
+}
+
 SInt32 AirportRTW88::apple80211_ioctl(IO80211Interface *interface,
                                       IO80211VirtualInterface *virtualInterface,
                                       ifnet_t net, unsigned long cmd,
@@ -1096,7 +1129,10 @@ SInt32 AirportRTW88::apple80211_ioctl(IO80211Interface *interface,
         reqType == APPLE80211_IOC_DISASSOCIATE;
     const bool channelsBridge = !virtualInterface && isGet &&
         reqType == APPLE80211_IOC_CHANNELS_INFO;
-    if (!scanBridge && !scalarPowerSave && !scalarDisassociate && !channelsBridge) {
+    const bool apIEListBridge = !virtualInterface && isGet &&
+        reqType == APPLE80211_IOC_AP_IE_LIST && len >= sizeof(RTW88HostAPIEList);
+    if (!scanBridge && !scalarPowerSave && !scalarDisassociate && !channelsBridge &&
+        !apIEListBridge) {
         const UInt32 before = __atomic_load_n(&_nativeAssocDispatchCount, __ATOMIC_RELAXED);
         SInt32 sr = super::apple80211_ioctl(interface, virtualInterface, net, cmd, data);
         if (virtualInterface && sr != 0) {
@@ -1189,6 +1225,9 @@ SInt32 AirportRTW88::apple80211_ioctl(IO80211Interface *interface,
         setProperty("STA_V24_CHANNELS_BRIDGE_RET", (uint64_t)(uint32_t)e, 32);
         return e;
     }
+
+    if (apIEListBridge)
+        return copyHostAPIEList(reqData);
 
     /* SCAN_RESULT is the only legacy Apple80211 request whose controller
      * callback uses a pointer-to-pointer result.  Handle it explicitly rather

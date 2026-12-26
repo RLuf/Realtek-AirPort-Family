@@ -229,6 +229,7 @@ private:
     IOReturn handleASSOCIATE(struct apple80211_assoc_data *data);
     IOReturn handleRSN_IE(bool set, struct apple80211_rsn_ie_data *data);
     IOReturn handleAP_IE_LIST(struct apple80211_ap_ie_data *data);
+    SInt32 copyHostAPIEList(uint64_t userBuffer);
     IOReturn handleCIPHER_KEY(struct apple80211_key *key);
     IOReturn handleDISASSOCIATE();
     IOReturn handleSCAN_REQ(void *data);
