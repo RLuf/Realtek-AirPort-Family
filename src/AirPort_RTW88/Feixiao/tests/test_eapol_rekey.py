@@ -85,7 +85,8 @@ struct RTW88IEEE80211 {
   bool installGroupKey(const uint8_t *, uint8_t, uint8_t);
   void handleGroupKeyMessage(const uint8_t *, uint32_t);
   void handleEAPOL(const uint8_t *, uint32_t, bool);
-  void sendEAPOLKey(int, const uint8_t *, const uint8_t[16], bool);
+  struct { uint32_t received, answered, replayed, rejected, unsent; } _groupKeyStats = {};
+  bool sendEAPOLKey(int, const uint8_t *, const uint8_t[16], bool);
 };
 '''
 EPILOGUE = r'''
@@ -99,7 +100,8 @@ const char *sta_events() { return events; }
 uint32_t sta_tx(uint8_t *out, int *enc) { memcpy(out, txData, txLen); *enc = txEncrypted; return txLen; }
 void sta_state(RTW88IEEE80211 *s, int st, int ret, int awdl) { s->_state = st; s->_scanReturnState = ret; s->_awdlOffChannel = awdl; }
 int sta_get(RTW88IEEE80211 *s, int what) { switch (what) { case 0: return s->_state; case 1: return s->_gtkConf ? s->_gtkConf->keyidx : -1;
-  case 2: return s->_ccmpTxPn[0]; case 3: return s->aborts; case 4: return s->restores; case 5: return s->_pairwiseRekeying; } return -1; }
+  case 2: return s->_ccmpTxPn[0]; case 3: return s->aborts; case 4: return s->restores; case 5: return s->_pairwiseRekeying;
+  case 6: return s->_groupKeyStats.received; case 7: return s->_groupKeyStats.answered; case 8: return s->_groupKeyStats.replayed; case 9: return s->_groupKeyStats.rejected; } return -1; }
 void sta_key(RTW88IEEE80211 *s, int group, uint8_t *out) { memcpy(out, (group ? s->_gtkConf : s->_ptkConf)->key, 16); }
 void sta_fail_group(int on) { failGroup = on; }
 }
@@ -230,6 +232,7 @@ def group_rejects_replay_and_forgery():
     ap.group(os.urandom(16), 1, info=0x0382); assert ap.reply is None
     assert ap.key(1) == good
     ap.group(os.urandom(16), 1); assert ap.reply and ap.key(1) == ap.gtk
+    assert [ap.get(w) for w in (6, 7, 8, 9)] == [6, 2, 2, 2]
 
 
 def group_during_connected_scan_and_awdl():

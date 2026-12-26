@@ -3461,18 +3461,22 @@ bool RTW88IEEE80211::installGroupKey(const uint8_t *gtk, uint8_t gtk_len, uint8_
  * message 2 deauthenticates the station with reason 16. */
 void RTW88IEEE80211::handleGroupKeyMessage(const uint8_t *data, uint32_t eapolLen)
 {
+    _groupKeyStats.received++;
     const uint16_t key_info = (uint16_t)((data[5] << 8) | data[6]);
     const uint16_t key_data_len = (uint16_t)((data[97] << 8) | data[98]);
 
     if (!_ptkConf || !(key_info & 0x1000) || 99u + key_data_len > eapolLen) {
+        _groupKeyStats.rejected++;
         IOLog("rtw88: group key message ignored key_info=0x%04x\n", key_info);
         return;
     }
     if (!eapol_replay_fresh(_rxReplayValid, _rxReplayCtr, data + 9)) {
+        _groupKeyStats.replayed++;
         IOLog("rtw88: group key message replayed, ignored\n");
         return;
     }
     if (!eapol_mic_ok(_ptk, data, eapolLen)) {
+        _groupKeyStats.rejected++;
         IOLog("rtw88: group key message MIC check failed\n");
         return;
     }
@@ -3491,10 +3495,16 @@ void RTW88IEEE80211::handleGroupKeyMessage(const uint8_t *data, uint32_t eapolLe
     bzero(gtk, sizeof(gtk));
     if (!ok) {
         /* No reply: the AP repeats the message and we try again. */
+        _groupKeyStats.rejected++;
         IOLog("rtw88: group key update failed\n");
         return;
     }
-    sendEAPOLKey(6, data + 9, _ptk, true);
+    if (!sendEAPOLKey(6, data + 9, _ptk, true)) {
+        _groupKeyStats.unsent++;
+        IOLog("rtw88: group key reply not sent\n");
+        return;
+    }
+    _groupKeyStats.answered++;
     IOLog("rtw88: WPA2 group key updated idx=%u\n", gtk_idx);
 }
 
@@ -3640,6 +3650,7 @@ void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len, bool rxProte
         }
 
         sendEAPOLKey(4, data + 9, _ptk, false);
+        _groupKeyStats = {};
         _associatedVisible = true;
         _state = RTW88_STATE_CONNECTED;
         _timer->cancelTimeout();
@@ -3651,7 +3662,7 @@ void RTW88IEEE80211::handleEAPOL(const uint8_t *data, uint32_t len, bool rxProte
 }
 
 /* step: 2 and 4 are the pairwise messages, 6 is group message 2 of 2. */
-void RTW88IEEE80211::sendEAPOLKey(int step, const uint8_t *replay_counter,
+bool RTW88IEEE80211::sendEAPOLKey(int step, const uint8_t *replay_counter,
                                     const uint8_t kck[16], bool encrypt)
 {
     uint8_t frame[512] = {};
@@ -3702,8 +3713,7 @@ void RTW88IEEE80211::sendEAPOLKey(int step, const uint8_t *replay_counter,
 
     uint32_t ethlen = 14 + eapol_total;
     mbuf_t m = rtw88_make_packet_mbuf(frame, ethlen);
-    if (!m) return;
-    txDataFrame(m, encrypt);
+    return m && txDataFrame(m, encrypt);
 }
 
 /* ------------------------------------------------------------------ */

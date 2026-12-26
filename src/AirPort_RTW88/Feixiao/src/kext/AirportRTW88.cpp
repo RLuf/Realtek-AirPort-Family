@@ -3459,6 +3459,14 @@ void AirportRTW88::rtw88Event(RTW88Event ev, void *data)
     case kRTW88EventDeauth:
         setProperty("STA_DEAUTH_EVENT", kOSBooleanTrue);
         if (data) setProperty("STA_DEAUTH_REASON", (uint64_t)*(uint32_t *)data, 32);
+        if (_ieee80211) {
+            const auto gk = _ieee80211->groupKeyStats();
+            setProperty("STA_GROUP_KEY_RECEIVED", (uint64_t)gk.received, 32);
+            setProperty("STA_GROUP_KEY_ANSWERED", (uint64_t)gk.answered, 32);
+            setProperty("STA_GROUP_KEY_REPLAYED", (uint64_t)gk.replayed, 32);
+            setProperty("STA_GROUP_KEY_REJECTED", (uint64_t)gk.rejected, 32);
+            setProperty("STA_GROUP_KEY_UNSENT", (uint64_t)gk.unsent, 32);
+        }
         _netif->postMessage(APPLE80211_M_DEAUTH_RECEIVED);
         break;
     case kRTW88EventDisconnected:

@@ -215,6 +215,9 @@ public:
 
     /* Control interface — called from RTW88UserClient */
     uint32_t deauthReason() const { return _deauthReason; }
+    /* Group key exchange since the last join, read after a disconnect. */
+    struct GroupKeyStats { uint32_t received, answered, replayed, rejected, unsent; };
+    GroupKeyStats groupKeyStats() const { return _groupKeyStats; }
     RTW88State rawState() const { return _state; }
     bool associatedVisible() const { return _associatedVisible; }
     IOReturn  cmdScan();
@@ -286,7 +289,7 @@ private:
     void      handleEAPOL(const uint8_t *data, uint32_t len, bool rxProtected);
     void      handleGroupKeyMessage(const uint8_t *data, uint32_t eapolLen);
     bool      deriveKeys(const uint8_t *anonce, const uint8_t *snonce);
-    void      sendEAPOLKey(int step, const uint8_t *replay_counter,
+    bool      sendEAPOLKey(int step, const uint8_t *replay_counter,
                             const uint8_t kck[16], bool encrypt);
     bool      installGroupKey(const uint8_t *gtk, uint8_t gtk_len, uint8_t gtk_idx);
     bool      linkEstablished() const {
@@ -452,6 +455,7 @@ private:
     bool     _tptkValid = false;
     uint8_t  _rxReplayCtr[8] = {}; /* last counter accepted with a valid MIC */
     bool     _rxReplayValid = false;
+    GroupKeyStats _groupKeyStats = {};
     volatile bool _pairwiseRekeying = false;
     struct ieee80211_key_conf *_retiredPtkConf = nullptr;
     uint8_t  _ccmpTxPn[6] = {};
