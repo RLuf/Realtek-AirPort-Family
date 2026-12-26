@@ -165,6 +165,13 @@ uint32_t rtw88_read_log(char *out_buf, uint32_t max_len);
 
 void rtw88_reenable_interrupt(void);
 
+struct rtw88_irq_state {
+    uint32_t interrupts, serviced;
+    uint32_t himr0, hisr0, himr3, hisr3;
+    uint32_t h2cIndex, mgmtIndex, rxIndex;   /* chip index in the high half */
+};
+bool rtw88_get_irq_state(struct rtw88_irq_state *out);
+
 /* Dump BE TX ring + interrupt state to IOLog. Called periodically by the
  * kext's debug timer to diagnose TX freeze; see rtw88_compat.c. */
 void rtw88_debug_dump_tx_state(void);

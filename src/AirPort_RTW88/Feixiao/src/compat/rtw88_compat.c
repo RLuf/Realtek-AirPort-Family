@@ -427,6 +427,7 @@ void *g_irq_dev_id = NULL;
  * one ordered queue for the PCI datapath instead. */
 static struct work_struct g_irq_work;
 static bool g_irq_work_initialized = false;
+static uint32_t g_irq_count, g_irq_serviced;
 
 /* Single active VIF — registered by the kext after add_interface so that
  * ieee80211_iterate_active_interfaces_atomic can deliver the iterator to
@@ -444,8 +445,10 @@ void rtw88_set_tx_resume_cb(void (*cb)(void)) { g_tx_resume_cb = cb; }
 static void rtw88_irq_work_fn(struct work_struct *work)
 {
     (void)work;
-    if (g_irq_thread_fn && g_irq_dev_id)
+    if (g_irq_thread_fn && g_irq_dev_id) {
+        __atomic_fetch_add(&g_irq_serviced, 1, __ATOMIC_RELAXED);
         g_irq_thread_fn(0, g_irq_dev_id);
+    }
 
     /* TX completions may have opened the BE ring. Wake an output queue that
      * was deliberately stalled before rtw_tx() could start dropping skbs. */
@@ -491,6 +494,7 @@ void rtw88_trigger_interrupt(void)
     if (!g_irq_handler || !g_irq_dev_id)
         return;
 
+    __atomic_fetch_add(&g_irq_count, 1, __ATOMIC_RELAXED);
     int ret = g_irq_handler(0, g_irq_dev_id);
     if (ret == IRQ_WAKE_THREAD && g_irq_work_initialized && g_datapath_wq)
         queue_work(g_datapath_wq, &g_irq_work);
@@ -1080,6 +1084,23 @@ void rtw88_reenable_interrupt(void)
         struct rtw_pci *rtwpci = (struct rtw_pci *)rtwdev->priv;
         rtw_pci_enable_interrupt(rtwdev, rtwpci, false);
     }
+}
+
+bool rtw88_get_irq_state(struct rtw88_irq_state *out)
+{
+    if (!out || !g_irq_dev_id) return false;
+    struct rtw_dev *rtwdev = (struct rtw_dev *)g_irq_dev_id;
+
+    out->interrupts = __atomic_load_n(&g_irq_count, __ATOMIC_RELAXED);
+    out->serviced   = __atomic_load_n(&g_irq_serviced, __ATOMIC_RELAXED);
+    out->himr0      = rtw_read32(rtwdev, 0x0B0);   /* RTK_PCI_HIMR0 */
+    out->hisr0      = rtw_read32(rtwdev, 0x0B4);   /* RTK_PCI_HISR0 */
+    out->himr3      = rtw_read32(rtwdev, 0x10B8);  /* RTK_PCI_HIMR3 */
+    out->hisr3      = rtw_read32(rtwdev, 0x10BC);  /* RTK_PCI_HISR3 */
+    out->h2cIndex   = rtw_read32(rtwdev, 0x132C);  /* RTK_PCI_TXBD_IDX_H2CQ */
+    out->mgmtIndex  = rtw_read32(rtwdev, 0x3B0);   /* RTK_PCI_TXBD_IDX_MGMTQ */
+    out->rxIndex    = rtw_read32(rtwdev, 0x3B4);   /* RTK_PCI_RXBD_IDX_MPDUQ */
+    return true;
 }
 
 extern void rtw88_get_be_ring_state(struct rtw_dev *rtwdev,

@@ -85,6 +85,10 @@ public:
     virtual void   setBounceOrigVA(IOPhysicalAddress phys, void *orig_va) = 0;
     virtual void   syncBounceForCpu(IOPhysicalAddress dma, size_t size) = 0;
     virtual void   resumeTxIfStalled() = 0;
+    /* Called once the interrupt handler is registered and before the chip is
+     * started: the owner enables its interrupt source here, so the first
+     * interrupt of the chip is never raised against a disabled source. */
+    virtual void   interruptHandlerReady() = 0;
     virtual ~RTW88HwOps() {}
 };
 
@@ -377,10 +381,6 @@ private:
     bool                _externalGTKInstalled = false;
     bool                _receiveMulticast = true;
     bool                _awdlReceiveMode = false;
-    /* Port 1 as a second receiver identity stays off: enabling its beacon
-     * function without a beacon page is not needed by the station, and AWDL
-     * reception works in promiscuous mode without it. */
-    static constexpr bool kAWDLHardwarePort = false;
     int                 _awdlRXPort = -1;
     int                 _awdlRXPortResult = 0;
     uint16_t            _awdlChannel = 0;

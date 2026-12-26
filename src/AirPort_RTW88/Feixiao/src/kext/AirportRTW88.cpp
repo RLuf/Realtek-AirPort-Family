@@ -102,7 +102,7 @@ IOWorkLoop *AirportRTW88::getWorkLoop() const
 
 bool AirportRTW88::start(IOService *provider)
 {
-    setProperty("DriverBuild", "FzWiFi 0.1.0, based on AirPort_RTW88 2.0.1");
+    setProperty("DriverBuild", "FzWiFi 0.1.1, based on AirPort_RTW88 2.0.1");
     setProperty("STA_V19_DARWIN_ENOTSUP_FIX", kOSBooleanTrue);
     setProperty("STA_V20_POWERSAVE_PREFLIGHT_FIX", kOSBooleanTrue);
     IOLog("AirportRTW88: start\n");
@@ -190,9 +190,15 @@ bool AirportRTW88::start(IOService *provider)
     }
     _ieeeStarted = true;
 
-    _awdlManager = new RTW88AWDLManager;
-    if (!_awdlManager || !_awdlManager->init(_ieee80211, _workLoop, this, &AirportRTW88::awdlTimerFired))
-        return failStart(provider, "failed to initialize AWDL/P2P manager");
+    /* Frames can already arrive here: publish the manager only when ready. */
+    {
+        RTW88AWDLManager *manager = new RTW88AWDLManager;
+        if (!manager || !manager->init(_ieee80211, _workLoop, this, &AirportRTW88::awdlTimerFired)) {
+            delete manager;
+            return failStart(provider, "failed to initialize AWDL/P2P manager");
+        }
+        __atomic_store_n(&_awdlManager, manager, __ATOMIC_RELEASE);
+    }
     IOLog("AirPort_RTW88: AWDL/P2P manager initialized (surgical STA-safe path)\n");
 
     /* AirportItlwm Ventura publishes and selects the medium before
@@ -227,7 +233,6 @@ bool AirportRTW88::start(IOService *provider)
      * macOS incorrectly believes the packet was transmitted. */
     _txStalled = false;
     rtw88_set_tx_resume_cb(rtw88_airport_tx_resume_trampoline);
-    if (_intrSrc) _intrSrc->enable();
 
     /* AirportItlwm publishes a valid-but-not-yet-associated link, then both
      * the controller service and the interface.  The controller publication
@@ -287,9 +292,37 @@ void AirportRTW88::handleInterrupt(IOInterruptEventSource *src, int count)
      * deferred by a previous IRQ/NAPI pass before handling more traffic. */
     if (preemption_enabled())
         drainPendingFree();
-    if (!__atomic_load_n(&_dmaStopped, __ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&_pmTransition, __ATOMIC_ACQUIRE) && _ieee80211)
+    /* _dmaStopped is the only fence. The chip also interrupts while it is
+     * started on wake, and dropping that interrupt here would leave it
+     * unacknowledged. */
+    if (!__atomic_load_n(&_dmaStopped, __ATOMIC_ACQUIRE) && _ieee80211)
         rtw88_trigger_interrupt();
+}
+
+void AirportRTW88::interruptHandlerReady()
+{
+    if (_intrSrc) _intrSrc->enable();
+}
+
+/* Interrupt and ring counters in the I/O Registry, refreshed after each scan.
+ * They tell a lost interrupt (chip index ahead, HISR pending) from a chip that
+ * stopped fetching descriptors (chip index frozen). */
+void AirportRTW88::publishInterruptState()
+{
+    if (__atomic_load_n(&_dmaStopped, __ATOMIC_ACQUIRE)) return;
+    struct rtw88_irq_state st;
+    if (!rtw88_get_irq_state(&st)) return;
+    setProperty("IRQ_COUNT", (uint64_t)st.interrupts, 32);
+    setProperty("IRQ_SERVICED", (uint64_t)st.serviced, 32);
+    setProperty("IRQ_HIMR0", (uint64_t)st.himr0, 32);
+    setProperty("IRQ_HISR0", (uint64_t)st.hisr0, 32);
+    setProperty("IRQ_HIMR3", (uint64_t)st.himr3, 32);
+    setProperty("IRQ_HISR3", (uint64_t)st.hisr3, 32);
+    setProperty("RING_H2C_INDEX", (uint64_t)st.h2cIndex, 32);
+    setProperty("RING_MGMT_INDEX", (uint64_t)st.mgmtIndex, 32);
+    setProperty("RING_RX_INDEX", (uint64_t)st.rxIndex, 32);
+    if (_pciDev)
+        setProperty("PCI_COMMAND", (uint64_t)_pciDev->configRead16(kIOPCIConfigCommand), 16);
 }
 
 UInt8 AirportRTW88::pciReadByte(int offset)   { return _pciDev->configRead8((UInt8)offset); }
@@ -614,9 +647,8 @@ IOReturn AirportRTW88::restoreAfterSystemWake()
     }
 
     /* Hibernation resumes a memory image, not the NIC.  Re-enable the PCI
-     * command bits unconditionally and keep _dmaStopped asserted while the
-     * firmware/rings are reconstructed.  This prevents a restored OS event
-     * source from dispatching an interrupt into a half-initialized rtw88. */
+     * command bits unconditionally before the firmware and the rings are
+     * reconstructed. */
     _pciDev->setMemoryEnable(true);
     _pciDev->setBusMasterEnable(true);
     {
@@ -635,15 +667,18 @@ IOReturn AirportRTW88::restoreAfterSystemWake()
         _compatPciDev->resource_len[2] = (resource_size_t)_mmioMap->getLength();
     }
 
+    /* The core was stopped before sleep and its interrupt mask is clear until
+     * the rings are ready, so the source is enabled first: cmdPowerOn() raises
+     * interrupts and they must find it enabled. */
+    __atomic_store_n(&_dmaStopped, false, __ATOMIC_RELEASE);
+    if (_intrSrc)
+        _intrSrc->enable();
+
     if (_pmRadioWasPowered) {
         ret = _ieee80211->cmdPowerOn();
         if (ret != kIOReturnSuccess)
             goto out;
     }
-
-    __atomic_store_n(&_dmaStopped, false, __ATOMIC_RELEASE);
-    if (_intrSrc)
-        _intrSrc->enable();
 
     _scanCacheBootstrapAttempted = false;
     _txStalled = false;
@@ -3372,6 +3407,7 @@ void AirportRTW88::rtw88Event(RTW88Event ev, void *data)
             setProperty("RADIO_SCAN_CACHE_COUNT", (uint64_t)_ieee80211->scanCacheCount(), 32);
             setProperty("RADIO_SCAN_COMPLETED_GENERATION", (uint64_t)_ieee80211->scanGeneration(), 32);
             setProperty("RADIO_SCAN_ABORTED", result != 0);
+            publishInterruptState();
         }
         _netif->postMessage(APPLE80211_M_SCAN_DONE, &result, sizeof(result)); break;
     }

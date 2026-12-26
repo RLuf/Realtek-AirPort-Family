@@ -15,13 +15,13 @@
 	<key>CFBundleDisplayName</key>
 	<string>FzWiFi for Realtek RTL88xx</string>
 	<key>CFBundleGetInfoString</key>
-	<string>FzWiFi 0.1.0, based on AirPort_RTW88 2.0.1</string>
+	<string>FzWiFi 0.1.1, based on AirPort_RTW88 2.0.1</string>
 	<key>CFBundlePackageType</key>
 	<string>KEXT</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.1.1</string>
 	<key>CFBundleVersion</key>
-	<string>0.1.0</string>
+	<string>0.1.1</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>MacOSX</string>
@@ -33,7 +33,7 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>GPL-2.0 OR BSD-3-Clause</string>
 	<key>OSBundleCompatibleVersion</key>
-	<string>0.1.0</string>
+	<string>0.1.1</string>
 	<key>OSBundleRequired</key>
 	<string>Network-Root</string>
 	<key>OSBundleLibraries</key>

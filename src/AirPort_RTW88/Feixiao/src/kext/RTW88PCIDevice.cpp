@@ -379,7 +379,6 @@ bool RTW88PCIDevice::start(IOService *provider)
     /* Wire TX flow-control resume: fired from the IRQ bottom-half after tx_isr
      * frees BE ring slots, so a stalled output queue gets re-serviced. */
     rtw88_set_tx_resume_cb(rtw88_tx_resume_trampoline);
-    if (_intrSrc) _intrSrc->enable();
 
     /* Debug: poll BE ring + HISR/HIMR every second. Logs distinguish chip
      * stop vs interrupt loss vs IMR masking when TX appears stuck. */

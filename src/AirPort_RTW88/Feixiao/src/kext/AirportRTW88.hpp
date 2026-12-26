@@ -317,6 +317,7 @@ private:
     struct pci_dev          *_compatPciDev = nullptr;
 
     bool setupInterrupt();
+    void publishInterruptState();
     bool failStart(IOService *provider, const char *reason);
     void teardown();
     void releaseDMAEntries();
@@ -337,6 +338,7 @@ private:
     void   setBounceOrigVA(IOPhysicalAddress phys, void *orig_va) override;
     void   syncBounceForCpu(IOPhysicalAddress dma, size_t size) override;
     void   resumeTxIfStalled() override;
+    void   interruptHandlerReady() override;
     void   drainPendingFree();
     IOReturn quiesceForSystemSleep();
     IOReturn restoreAfterSystemWake();
