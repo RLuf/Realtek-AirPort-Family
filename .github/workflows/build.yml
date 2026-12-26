@@ -1,0 +1,50 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: src/AirPort_RTW88/Feixiao
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tests of key handling and scan
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" -q install cryptography
+          "$RUNNER_TEMP/venv/bin/python" tests/test_eapol_rekey.py
+          python3 tests/test_scan_transaction.py
+          python3 tests/test_interrupt_order.py
+          python3 tests/test_ap_ie_list.py
+          python3 tests/test_awdl_station_time.py
+          python3 tests/test_install_efi.py
+      - name: Original test suite, compared with the imported source
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" scripts/compare_tests.py
+      - name: Build
+        run: make airport
+      - name: Check the bundle
+        run: |
+          K=build/out/FzWiFi.kext
+          plutil -lint $K/Contents/Info.plist
+          file $K/Contents/MacOS/FzWiFi
+          dwarfdump --uuid $K/Contents/MacOS/FzWiFi
+          shasum -a 256 $K/Contents/MacOS/FzWiFi
+          python3 scripts/check_symbols.py $K
