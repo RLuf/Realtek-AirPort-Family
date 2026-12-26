@@ -1277,9 +1277,14 @@ bool RTW88AWDLManager::tick()
      * cumulative ACTION_RX counter: once that counter became non-zero v9 would
      * never sweep again after peers expired, making later discovery dependent
      * on whichever 5 GHz social channel happened to be selected first. */
-    if (_nativeSchedule && !_syncPeerSequenceActive && !recentAction) {
+    const bool sta = _backend->staAssociatedForAWDL();
+    const bool peerPresent = _syncPeerSequenceActive || recentAction;
+    /* While connected, only one cycle in four listens: change the 5 GHz channel
+     * at that pace, so that consecutive listening cycles alternate it. */
+    const uint64_t sweepUS = sta ? RTW88AWDL::IdleDiscoveryCycles * 1048576ULL : 1000000ULL;
+    if (_nativeSchedule && !peerPresent) {
         if (!_nextSocialSweepUS) {
-            _nextSocialSweepUS = now + 1000000ULL;
+            _nextSocialSweepUS = now + sweepUS;
         } else if (now >= _nextSocialSweepUS) {
             uint8_t next5 = 0;
             if (_discoveryChannel == 149 && _backend->supportsAWDLChannel(44))
@@ -1298,21 +1303,29 @@ bool RTW88AWDLManager::tick()
                 _nextPSFUS = 0;
                 ++_socialSweeps;
             }
-            _nextSocialSweepUS = now + 1000000ULL;
+            _nextSocialSweepUS = now + sweepUS;
         }
     } else {
         _nextSocialSweepUS = 0;
     }
 
-    auto window = RTW88AWDL::window(_clock, _action.sequence, now);
+    /* The schedule as this radio can keep it: no channel in a cycle reserved
+     * for the AP. */
+    auto currentWindow = [&](uint64_t at) {
+        auto w = RTW88AWDL::window(_clock, _action.sequence, at);
+        if (sta && RTW88AWDL::reservedForStation(_action.sequence, w, peerPresent))
+            w.channel = 0;
+        return w;
+    };
+    auto window = currentWindow(now);
 
     /* Every non-null advertised EAW is a receive promise, including before
      * peer promotion and with an Apple-supplied schedule. Restricting discovery
      * to aw_com_length discards most of the very MIF/mDNS traffic needed to
      * discover a peer. The sparse native schedule leaves twelve EAWs for STA.
      * Guards restrict transmission, not reception: tune at the slot boundary.
+     * The cycles reserved for the AP are the exception.
      */
-    const bool sta = _backend->staAssociatedForAWDL();
     const bool inUsableWindow = window.channel != 0;
     if (inUsableWindow) ++_activeEAWVisits;
 
@@ -1335,7 +1348,7 @@ bool RTW88AWDLManager::tick()
     // A channel hop may cross the edge of the common window. Never send using
     // the timestamp/channel decision made before the retune completed.
     now = nowUS();
-    auto after = RTW88AWDL::window(_clock, _action.sequence, now);
+    auto after = currentWindow(now);
     bool ready = after.channel && _lastChannelResult == kIOReturnSuccess &&
         after.slot == window.slot && after.channel == window.channel &&
         RTW88AWDL::insideGuard(after) && _backend->canTransmitAWDL();
@@ -1353,7 +1366,7 @@ bool RTW88AWDLManager::tick()
         drainActions(now);
         auto refresh = [&]() -> bool {
             now = nowUS();
-            after = RTW88AWDL::window(_clock, _action.sequence, now);
+            after = currentWindow(now);
             return after.slot == window.slot && after.channel == window.channel &&
                 RTW88AWDL::insideGuard(after) && _backend->canTransmitAWDL();
         };

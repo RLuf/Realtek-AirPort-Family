@@ -284,6 +284,19 @@ inline Window window(const Clock &clock, const Sequence &seq, uint64_t now) {
     w.remainingTU=uint16_t((w.remainingUS+1023)/1024);
     return w;
 }
+/* A connected station shares its only radio with AWDL. One 16-slot cycle lasts
+ * 1.05 s, so frames the AP repeats once a second meet almost the same slot each
+ * time: a group key message could find the radio away on all four attempts and
+ * the AP would drop the link. Reserve whole cycles for the AP. One in three
+ * reaches at least one of four attempts; with no peer around, AWDL only looks
+ * for one in every fourth cycle. */
+constexpr unsigned IdleDiscoveryCycles = 4;
+inline bool reservedForStation(const Sequence &seq, const Window &w, bool peerPresent) {
+    const unsigned cycleAWs = unsigned(seq.count)*seq.stride;
+    if (!cycleAWs) return false;
+    const unsigned cycle = w.aw/cycleAWs;
+    return peerPresent ? cycle%3 == 0 : cycle%IdleDiscoveryCycles != 1;
+}
 inline bool insideGuard(const Window &w) {
     return w.channel && w.elapsedUS>=3*1024 && w.remainingUS>3*1024;
 }
